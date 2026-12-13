@@ -1,6 +1,6 @@
 # Quidli Connect × Starknet — Track 1 Sepolia Prototype
 
-**Live demo (Sepolia):** https://connect-starknet-demo.jahn716.workers.dev
+**Live demo (Sepolia):** https://connect-starknet-demo.quidli-starknet.workers.dev
 
 A lightweight, zero-Cairo prototype demonstrating **Track 1 (Cross-Ecosystem Identity)** for [Quidli Connect](https://connect.quid.li) on Starknet Sepolia:
 
