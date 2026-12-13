@@ -1,0 +1,16 @@
+{
+  "name": "connect-starknet-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Quidli Connect × Starknet Track 1 prototype: SNIP-12 wallet linking, bidirectional Connect lookup, and pay-by-handle via Bramble/Ready/Braavos on Sepolia.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "starknet": "^10.8.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

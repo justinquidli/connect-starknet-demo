@@ -1,0 +1,16 @@
+[
+  {
+    "did": "did:privy:cm84wchpo00bhse1npzr3ot5p",
+    "platform": "twitter",
+    "handle": "ahn_going",
+    "aliases": [
+      "username:justin",
+      "twitter:ahn_going",
+      "farcaster:ahn.eth",
+      "github:justinquidli"
+    ],
+    "starknetWalletAddress": "0x075227e0247afe521854636f3b85bb7c5e440b0519f77c0fe9e8ab78adc3982a",
+    "chainId": "SN_SEPOLIA",
+    "linkedAt": "2026-12-13T10:05:00.000Z"
+  }
+]

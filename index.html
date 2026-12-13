@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quidli Connect × Starknet — Live Overlay Demo</title>
+    <style>
+      :root {
+        --bg: #0b0d12;
+        --card: #141821;
+        --border: #252b3b;
+        --text: #eef1f7;
+        --muted: #9aa4b8;
+        --accent: #6c8cff;
+        --ok: #34d399;
+        --err: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 32px 16px;
+      }
+      .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 20px; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      h1 { margin: 0 0 6px; font-size: 22px; }
+      h2 { margin: 0 0 12px; font-size: 16px; }
+      p { margin: 0 0 12px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+      .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+      input, select {
+        background: #0e1118;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 14px;
+        flex: 1;
+        min-width: 140px;
+      }
+      select.compact { flex: 0 0 155px; }
+      button {
+        background: var(--accent);
+        color: #fff;
+        border: 0;
+        border-radius: 8px;
+        padding: 10px 16px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      button.secondary { background: #232a3b; }
+      pre {
+        margin: 12px 0 0;
+        padding: 12px;
+        background: #0a0c10;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font-size: 12px;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .pill {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: #1f2636;
+        color: var(--muted);
+      }
+      .pill.ok { background: rgba(52, 211, 153, 0.15); color: var(--ok); }
+      .pill.err { background: rgba(248, 113, 113, 0.15); color: var(--err); }
+      .profile-card {
+        display: grid;
+        gap: 10px;
+        margin-top: 12px;
+        padding: 14px;
+        background: #0f131c;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+      .profile-head { display: flex; align-items: center; gap: 12px; }
+      .profile-head img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; background: #1e2433; }
+      .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 13px; }
+      .kv .k { color: var(--muted); }
+      .kv .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+      .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <h1>Quidli Connect × Starknet — Live Overlay Demo</h1>
+        <p>
+          100% local writes (zero prod impact), reading live profiles from <code>api.connect.quid.li</code>.
+          Connect Bramble / Ready / Braavos, bind your real Connect handle via SNIP-12 on-chain verification, then resolve both ways.
+        </p>
+        <div class="row">
+          <select id="walletSelect" style="max-width: 240px;">
+            <option value="">Detecting Starknet wallets…</option>
+          </select>
+          <button id="connectBtn">Connect Wallet</button>
+          <span id="walletStatus" class="pill">Not connected</span>
+        </div>
+        <div class="row">
+          <select id="chainId" class="compact">
+            <option value="SN_SEPOLIA">Sepolia (SN_SEPOLIA)</option>
+            <option value="SN_MAIN">Mainnet (SN_MAIN)</option>
+          </select>
+          <input id="apiKey" type="password" placeholder="Optional Connect x-api-key (leave blank if profile is free)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>1. Link Starknet Wallet to Real Connect Profile (SNIP-12 On-Chain)</h2>
+        <div class="row">
+          <select id="linkPlatform" class="compact">
+            <option value="username">Connect username</option>
+            <option value="twitter">X / Twitter</option>
+            <option value="farcaster">Farcaster</option>
+            <option value="github">GitHub</option>
+            <option value="telegram">Telegram</option>
+          </select>
+          <input id="handleInput" placeholder="Your real Connect username or handle" />
+          <button id="signBtn" disabled>Sign SNIP-12 & Link</button>
+        </div>
+        <div id="verifyBadge"></div>
+        <div id="verifyProfile"></div>
+        <pre id="verifyOut">Connect your Starknet wallet above, then enter your real Connect handle.</pre>
+      </div>
+
+      <div class="card">
+        <h2>2. Bidirectional Lookup (Live Connect + Verified Starknet)</h2>
+        <div class="row">
+          <select id="lookupPlatform" class="compact">
+            <option value="username">Connect username</option>
+            <option value="twitter">X / Twitter</option>
+            <option value="farcaster">Farcaster</option>
+            <option value="github">GitHub</option>
+            <option value="telegram">Telegram</option>
+          </select>
+          <input id="lookupHandle" placeholder="Any Connect handle (yours or anyone's)" />
+          <button id="lookupHandleBtn" class="secondary">Handle → Wallets</button>
+        </div>
+        <div class="row">
+          <input id="lookupAddr" placeholder="Starknet address (padded or unpadded 0x...)" />
+          <button id="lookupAddrBtn" class="secondary">Starknet → Connect Profile</button>
+        </div>
+        <div id="lookupProfile"></div>
+        <pre id="lookupOut">Try looking up any real Connect handle, or reverse-lookup your linked Starknet address.</pre>
+      </div>
+
+      <div class="card">
+        <h2>3. Pay Someone by Handle (Sepolia STRK via Bramble)</h2>
+        <p>
+          Resolves the recipient's handle via Connect to their verified Starknet address, then sends a real
+          Sepolia STRK transfer directly from your connected Bramble wallet (no backend custody).
+        </p>
+        <div class="row">
+          <select id="payPlatform" class="compact">
+            <option value="username">Connect username</option>
+            <option value="twitter">X / Twitter</option>
+            <option value="farcaster">Farcaster</option>
+            <option value="github">GitHub</option>
+            <option value="telegram">Telegram</option>
+          </select>
+          <input id="payHandle" placeholder="Recipient handle (e.g. justin)" />
+          <input id="payAmount" value="0.001" placeholder="STRK amount" style="max-width: 130px;" />
+          <button id="payBtn" disabled>Resolve & Pay STRK</button>
+        </div>
+        <div id="payBadge"></div>
+        <pre id="payOut">Connect Bramble and link a handle above, then send a test Sepolia STRK payment by handle.</pre>
+      </div>
+    </div>
+
+    <script>
+      let wallet = null;
+      let connectedAddress = null;
+      let discoveredWallets = [];
+      const standardWallets = [];
+      const $ = (id) => document.getElementById(id);
+
+      window.addEventListener('wallet-standard:register-wallet', (event) => {
+        if (typeof event.detail === 'function') {
+          event.detail({
+            register: (...wallets) => {
+              for (const w of wallets) standardWallets.push(w);
+              refreshWalletList();
+            },
+          });
+        }
+      });
+
+      function isStarknetStandardWallet(w) {
+        if (!w || typeof w !== 'object') return false;
+        const chains = Array.isArray(w.chains) ? w.chains : [];
+        return chains.some((c) => String(c).toLowerCase().startsWith('starknet'));
+      }
+
+      function isStarknetWalletObject(obj) {
+        if (!obj || typeof obj !== 'object') return false;
+        return (typeof obj.request === 'function' || typeof obj.enable === 'function') &&
+          typeof obj.id === 'string' && typeof obj.name === 'string';
+      }
+
+      function discoverWallets() {
+        const found = [];
+        const seen = new Set();
+        const keys = new Set([...Object.keys(window), ...Object.getOwnPropertyNames(window)]);
+        for (const key of keys) {
+          const lower = key.toLowerCase();
+          const nameMatch = lower === 'starknet' || lower.startsWith('starknet_') ||
+            lower.includes('bramble') || lower.includes('argent') || lower.includes('braavos');
+          let candidate;
+          try { candidate = window[key]; } catch { continue; }
+          if (!candidate || typeof candidate !== 'object' || seen.has(candidate)) continue;
+          if (!nameMatch && !isStarknetWalletObject(candidate)) continue;
+          seen.add(candidate);
+          found.push({
+            key,
+            label: candidate.name || candidate.id || key.replace(/^starknet_/, '') || 'Starknet Wallet',
+            provider: candidate,
+          });
+        }
+        for (const w of standardWallets) {
+          if (w && !seen.has(w) && isStarknetStandardWallet(w)) {
+            seen.add(w);
+            found.push({ key: 'wallet-standard', label: w.name || w.id || 'Starknet Wallet', provider: w });
+          }
+        }
+        return found;
+      }
+
+      function refreshWalletList() {
+        discoveredWallets = discoverWallets();
+        const select = $('walletSelect');
+        select.innerHTML = '';
+        if (!discoveredWallets.length) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'No Starknet wallet detected';
+          select.appendChild(opt);
+          return;
+        }
+        discoveredWallets.forEach((w, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `${w.label} (${w.key})`;
+          select.appendChild(opt);
+        });
+      }
+
+      refreshWalletList();
+      setTimeout(refreshWalletList, 500);
+      setTimeout(refreshWalletList, 1500);
+
+      function renderProfileCard(containerId, payload) {
+        const el = $(containerId);
+        const profile = payload?.profile;
+        if (!profile) {
+          el.innerHTML = '';
+          return;
+        }
+        const accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+        const score = profile.scores?.quidliScore ?? profile.scores?.quidli_score ?? '—';
+        const chips = accounts
+          .map((a) => `<span class="pill">${a.platform}: ${a.username || a.title || a.socialId}</span>`)
+          .join('');
+        el.innerHTML = `
+          <div class="profile-card">
+            <div class="profile-head">
+              ${profile.pfpUrl ? `<img src="${profile.pfpUrl}" alt="" />` : ''}
+              <div>
+                <div style="font-weight:700;font-size:15px;">${profile.displayName || profile.username || profile.did}</div>
+                <div style="color:var(--muted);font-size:12px;">
+                  ${profile.username ? `@${profile.username} · ` : ''}Quidli score: ${score}
+                </div>
+              </div>
+            </div>
+            <div class="kv">
+              <div class="k">Starknet</div><div class="v" style="color:var(--ok)">${profile.defaultStarknetWalletAddress || '—'}</div>
+              <div class="k">EVM</div><div class="v">${profile.defaultEthWalletAddress || '—'}</div>
+              <div class="k">Solana</div><div class="v">${profile.defaultSolanaWalletAddress || '—'}</div>
+            </div>
+            ${chips ? `<div class="chips">${chips}</div>` : ''}
+          </div>
+        `;
+      }
+
+      async function connectWallet() {
+        refreshWalletList();
+        const idx = Number($('walletSelect').value);
+        const entry = Number.isFinite(idx) ? discoveredWallets[idx] : discoveredWallets[0];
+        wallet = entry?.provider || null;
+        if (!wallet) {
+          $('walletStatus').className = 'pill err';
+          $('walletStatus').textContent = 'No Starknet wallet detected';
+          return;
+        }
+        try {
+          let accounts = [];
+          if (typeof wallet.request === 'function') {
+            accounts = await wallet.request({ type: 'wallet_requestAccounts' });
+          }
+          if ((!accounts || !accounts.length) && typeof wallet.enable === 'function') {
+            accounts = await wallet.enable({ starknetVersion: 'v5' });
+          }
+          connectedAddress = accounts?.[0] || wallet.selectedAddress || wallet.account?.address;
+          if (!connectedAddress) throw new Error('Wallet returned no account address');
+
+          try {
+            const chainHex =
+              (typeof wallet.request === 'function' && (await wallet.request({ type: 'wallet_requestChainId' }))) ||
+              wallet.chainId || '';
+            if (String(chainHex).toUpperCase().includes('SEPOLIA') || String(chainHex) === '0x534e5f5345504f4c4941') {
+              $('chainId').value = 'SN_SEPOLIA';
+            } else if (String(chainHex).toUpperCase().includes('MAIN') || String(chainHex) === '0x534e5f4d41494e') {
+              $('chainId').value = 'SN_MAIN';
+            }
+          } catch {}
+
+          $('walletStatus').className = 'pill ok';
+          $('walletStatus').textContent = `${wallet.name || wallet.id || 'Wallet'}: ${connectedAddress.slice(0, 10)}…${connectedAddress.slice(-6)}`;
+          $('signBtn').disabled = false;
+          $('payBtn').disabled = false;
+          $('lookupAddr').value = connectedAddress;
+        } catch (err) {
+          $('walletStatus').className = 'pill err';
+          $('walletStatus').textContent = err.message || String(err);
+        }
+      }
+
+      async function signAndVerify() {
+        if (!wallet || !connectedAddress) return;
+        $('verifyBadge').innerHTML = '<span class="pill">Looking up live Connect profile & generating SNIP-12 challenge…</span>';
+        $('verifyProfile').innerHTML = '';
+        try {
+          const chainId = $('chainId').value;
+          const platform = $('linkPlatform').value;
+          const handle = $('handleInput').value.trim();
+          const apiKey = $('apiKey').value.trim();
+
+          const challengeRes = await fetch('/challenge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ address: connectedAddress, platform, handle, chainId, apiKey }),
+          });
+          const challenge = await challengeRes.json();
+          if (!challengeRes.ok) throw new Error(challenge.error || 'Challenge failed');
+
+          $('verifyBadge').innerHTML = `<span class="pill">${challenge.matchedLiveConnect ? 'Matched live Connect DID · ' : ''}Sign SNIP-12 in wallet…</span>`;
+          $('verifyOut').textContent = JSON.stringify(challenge.typedData, null, 2);
+
+          let sig;
+          if (typeof wallet.request === 'function') {
+            sig = await wallet.request({ type: 'wallet_signTypedData', params: challenge.typedData });
+          } else if (wallet.account && typeof wallet.account.signMessage === 'function') {
+            sig = await wallet.account.signMessage(challenge.typedData);
+          } else {
+            throw new Error('Wallet does not support SNIP-12 signing');
+          }
+          const signature = Array.isArray(sig) ? sig.map(String) : [String(sig.r), String(sig.s)];
+
+          $('verifyBadge').innerHTML = '<span class="pill">Verifying on-chain via is_valid_signature…</span>';
+          const verifyRes = await fetch('/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ address: connectedAddress, nonce: challenge.nonce, signature }),
+          });
+          const verified = await verifyRes.json();
+          $('verifyOut').textContent = JSON.stringify(verified, null, 2);
+
+          if (verifyRes.ok && verified.verified) {
+            const label = verified.matchedLiveConnect
+              ? 'Verified on-chain & bound to live Connect profile'
+              : 'Verified on-chain (local demo profile — handle not found/exposed on live Connect)';
+            $('verifyBadge').innerHTML = `<span class="pill ok">${label}</span>`;
+            renderProfileCard('verifyProfile', verified.mergedProfile);
+            $('lookupPlatform').value = platform;
+            $('lookupHandle').value = handle;
+            $('lookupAddr').value = verified.starknetWalletAddress;
+            $('payPlatform').value = platform;
+            $('payHandle').value = handle;
+          } else {
+            $('verifyBadge').innerHTML = `<span class="pill err">Verification failed: ${verified.error || 'invalid'}</span>`;
+          }
+        } catch (err) {
+          $('verifyBadge').innerHTML = `<span class="pill err">${err.message || String(err)}</span>`;
+        }
+      }
+
+      async function lookupByHandle() {
+        const res = await fetch('/lookup/handle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform: $('lookupPlatform').value,
+            value: $('lookupHandle').value.trim(),
+            apiKey: $('apiKey').value.trim(),
+          }),
+        });
+        const data = await res.json();
+        renderProfileCard('lookupProfile', data.response);
+        $('lookupOut').textContent = JSON.stringify(data, null, 2);
+      }
+
+      async function lookupByAddr() {
+        const res = await fetch('/lookup/starknet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            address: $('lookupAddr').value.trim(),
+            apiKey: $('apiKey').value.trim(),
+          }),
+        });
+        const data = await res.json();
+        renderProfileCard('lookupProfile', data.response);
+        $('lookupOut').textContent = JSON.stringify(data, null, 2);
+      }
+
+      const STRK_CONTRACT = '0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d';
+
+      function parseUnits18(amountStr) {
+        const cleaned = String(amountStr || '').trim();
+        if (!/^\d+(\.\d{1,18})?$/.test(cleaned)) throw new Error('Invalid STRK amount');
+        const [whole, frac = ''] = cleaned.split('.');
+        const wei = BigInt(whole) * 10n ** 18n + BigInt(frac.padEnd(18, '0'));
+        if (wei <= 0n) throw new Error('Amount must be greater than 0');
+        const mask128 = (1n << 128n) - 1n;
+        return { low: '0x' + (wei & mask128).toString(16), high: '0x' + (wei >> 128n).toString(16), wei: wei.toString() };
+      }
+
+      async function payByHandle() {
+        if (!wallet || !connectedAddress) return;
+        $('payBadge').innerHTML = '<span class="pill">Resolving handle via Connect…</span>';
+        try {
+          const platform = $('payPlatform').value;
+          const handle = $('payHandle').value.trim();
+          if (!handle) throw new Error('Enter a recipient handle');
+
+          const res = await fetch('/lookup/handle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ platform, value: handle, apiKey: $('apiKey').value.trim() }),
+          });
+          const data = await res.json();
+          const recipientAddr = data?.response?.profile?.defaultStarknetWalletAddress;
+          if (!recipientAddr) {
+            throw new Error(`No Starknet address linked for ${platform}:${handle}`);
+          }
+
+          const { low, high, wei } = parseUnits18($('payAmount').value);
+          $('payBadge').innerHTML = `<span class="pill">Resolved → ${recipientAddr.slice(0, 10)}…${recipientAddr.slice(-6)} · Confirm in Bramble…</span>`;
+
+          const call = {
+            contract_address: STRK_CONTRACT,
+            entry_point: 'transfer',
+            calldata: [recipientAddr, low, high],
+          };
+
+          let txResult;
+          if (typeof wallet.request === 'function') {
+            txResult = await wallet.request({
+              type: 'wallet_addInvokeTransaction',
+              params: { calls: [call] },
+            });
+          } else if (wallet.account && typeof wallet.account.execute === 'function') {
+            txResult = await wallet.account.execute([{
+              contractAddress: STRK_CONTRACT,
+              entrypoint: 'transfer',
+              calldata: [recipientAddr, low, high],
+            }]);
+          } else {
+            throw new Error('Wallet does not support wallet_addInvokeTransaction');
+          }
+
+          const txHash = txResult?.transaction_hash || txResult;
+          const explorerBase = $('chainId').value === 'SN_SEPOLIA'
+            ? 'https://sepolia.voyager.online/tx/'
+            : 'https://voyager.online/tx/';
+          $('payBadge').innerHTML = `<span class="pill ok">Sent ${$('payAmount').value} STRK to ${handle} · <a href="${explorerBase}${txHash}" target="_blank" rel="noreferrer" style="color:inherit;text-decoration:underline;">View on Voyager</a></span>`;
+          $('payOut').textContent = JSON.stringify({
+            handle: `${platform}:${handle}`,
+            resolvedStarknetAddress: recipientAddr,
+            token: 'STRK',
+            amount: $('payAmount').value,
+            amountWei: wei,
+            transactionHash: txHash,
+            explorerUrl: `${explorerBase}${txHash}`,
+          }, null, 2);
+        } catch (err) {
+          $('payBadge').innerHTML = `<span class="pill err">${err.message || String(err)}</span>`;
+        }
+      }
+
+      $('connectBtn').addEventListener('click', connectWallet);
+      $('signBtn').addEventListener('click', signAndVerify);
+      $('lookupHandleBtn').addEventListener('click', lookupByHandle);
+      $('lookupAddrBtn').addEventListener('click', lookupByAddr);
+      $('payBtn').addEventListener('click', payByHandle);
+    </script>
+  </body>
+</html>
