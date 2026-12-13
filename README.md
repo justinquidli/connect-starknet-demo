@@ -1,5 +1,7 @@
 # Quidli Connect × Starknet — Track 1 Sepolia Prototype
 
+**Live demo (Sepolia):** https://connect-starknet-demo.jahn716.workers.dev
+
 A lightweight, zero-Cairo prototype demonstrating **Track 1 (Cross-Ecosystem Identity)** for [Quidli Connect](https://connect.quid.li) on Starknet Sepolia:
 
 1. **Link a Starknet wallet via SNIP-12 Rev 1:** Connect **Bramble**, **Ready (Argent)**, or **Braavos**, sign a `LinkWallet` typed-data challenge bound to a Connect DID, and verify it on-chain against the account contract's `is_valid_signature` via `starknet.js`.
