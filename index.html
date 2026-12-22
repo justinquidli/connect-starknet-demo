@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Quidli Connect × Starknet — Live Overlay Demo</title>
+    <title>Quidli Connect x Starknet: Live Overlay Demo</title>
     <style>
       :root {
         --bg: #0b0d12;
@@ -99,10 +99,10 @@
   <body>
     <div class="wrap">
       <div class="card">
-        <h1>Quidli Connect × Starknet — Live Overlay Demo</h1>
+        <h1>Quidli Connect x Starknet: Live Overlay Demo</h1>
         <p>
-          100% local writes (zero prod impact), reading live profiles from <code>api.connect.quid.li</code>.
-          Connect Bramble / Ready / Braavos, bind your real Connect handle via SNIP-12 on-chain verification, then resolve both ways.
+          Reads live profiles from <code>api.connect.quid.li</code> and stores demo Starknet links in an isolated overlay (no writes to production Connect).
+          Connect Bramble / Ready / Braavos, bind your Connect handle via SNIP-12 on-chain verification, then resolve both ways.
         </p>
         <div class="row">
           <select id="walletSelect" style="max-width: 240px;">
@@ -160,10 +160,10 @@
       </div>
 
       <div class="card">
-        <h2>3. Pay Someone by Handle (Sepolia STRK via Bramble)</h2>
+        <h2>3. Pay someone by handle (Sepolia STRK)</h2>
         <p>
-          Resolves the recipient's handle via Connect to their verified Starknet address, then sends a real
-          Sepolia STRK transfer directly from your connected Bramble wallet (no backend custody).
+          Resolves the recipient's handle via Connect to their verified Starknet address, then sends a
+          Sepolia STRK transfer directly from your connected Starknet wallet (no backend custody).
         </p>
         <div class="row">
           <select id="payPlatform" class="compact">
@@ -178,7 +178,7 @@
           <button id="payBtn" disabled>Resolve & Pay STRK</button>
         </div>
         <div id="payBadge"></div>
-        <pre id="payOut">Connect Bramble and link a handle above, then send a test Sepolia STRK payment by handle.</pre>
+        <pre id="payOut">Connect your Starknet wallet on Sepolia and link a handle above, then send a test Sepolia STRK payment by handle.</pre>
       </div>
     </div>
 
@@ -188,6 +188,57 @@
       let discoveredWallets = [];
       const standardWallets = [];
       const $ = (id) => document.getElementById(id);
+
+      const SN_SEPOLIA_HEX = 0x534e5f5345504f4c4941n;
+      const SN_MAIN_HEX = 0x534e5f4d41494en;
+
+      function escapeHtml(value) {
+        return String(value ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function safeHttpsUrl(raw) {
+        if (typeof raw !== 'string' || !raw.trim()) return null;
+        try {
+          const parsed = new URL(raw.trim());
+          return parsed.protocol === 'https:' ? parsed.href : null;
+        } catch {
+          return null;
+        }
+      }
+
+      function normalizeWalletChainId(raw) {
+        if (raw === null || raw === undefined) return null;
+        const str = String(raw).trim();
+        if (!str) return null;
+        const upper = str.toUpperCase();
+        if (upper === 'SN_SEPOLIA' || upper.includes('SEPOLIA')) return 'SN_SEPOLIA';
+        if (upper === 'SN_MAIN' || upper.includes('MAIN')) return 'SN_MAIN';
+        if (/^0x[0-9a-f]+$/i.test(str)) {
+          try {
+            const val = BigInt(str);
+            if (val === SN_SEPOLIA_HEX) return 'SN_SEPOLIA';
+            if (val === SN_MAIN_HEX) return 'SN_MAIN';
+          } catch {}
+        }
+        return null;
+      }
+
+      async function detectWalletChainId() {
+        if (!wallet) return null;
+        let raw = '';
+        try {
+          if (typeof wallet.request === 'function') {
+            raw = await wallet.request({ type: 'wallet_requestChainId' });
+          }
+        } catch {}
+        if (!raw) raw = wallet.chainId || wallet.account?.chainId || '';
+        return normalizeWalletChainId(raw);
+      }
 
       window.addEventListener('wallet-standard:register-wallet', (event) => {
         if (typeof event.detail === 'function') {
@@ -271,25 +322,28 @@
           return;
         }
         const accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
-        const score = profile.scores?.quidliScore ?? profile.scores?.quidli_score ?? '—';
+        const reputation = profile.scores?.quidliScore ?? profile.scores?.quidli_score ?? '-';
+        const safePfp = safeHttpsUrl(profile.pfpUrl);
+        const displayName = escapeHtml(profile.displayName || profile.username || profile.did);
+        const usernamePart = profile.username ? `@${escapeHtml(profile.username)} · ` : '';
         const chips = accounts
-          .map((a) => `<span class="pill">${a.platform}: ${a.username || a.title || a.socialId}</span>`)
+          .map((a) => `<span class="pill">${escapeHtml(a.platform)}: ${escapeHtml(a.username || a.title || a.socialId)}</span>`)
           .join('');
         el.innerHTML = `
           <div class="profile-card">
             <div class="profile-head">
-              ${profile.pfpUrl ? `<img src="${profile.pfpUrl}" alt="" />` : ''}
+              ${safePfp ? `<img src="${escapeHtml(safePfp)}" alt="" />` : ''}
               <div>
-                <div style="font-weight:700;font-size:15px;">${profile.displayName || profile.username || profile.did}</div>
+                <div style="font-weight:700;font-size:15px;">${displayName}</div>
                 <div style="color:var(--muted);font-size:12px;">
-                  ${profile.username ? `@${profile.username} · ` : ''}Quidli score: ${score}
+                  ${usernamePart}Quidli reputation: ${escapeHtml(reputation)}
                 </div>
               </div>
             </div>
             <div class="kv">
-              <div class="k">Starknet</div><div class="v" style="color:var(--ok)">${profile.defaultStarknetWalletAddress || '—'}</div>
-              <div class="k">EVM</div><div class="v">${profile.defaultEthWalletAddress || '—'}</div>
-              <div class="k">Solana</div><div class="v">${profile.defaultSolanaWalletAddress || '—'}</div>
+              <div class="k">Starknet</div><div class="v" style="color:var(--ok)">${escapeHtml(profile.defaultStarknetWalletAddress || '-')}</div>
+              <div class="k">EVM</div><div class="v">${escapeHtml(profile.defaultEthWalletAddress || '-')}</div>
+              <div class="k">Solana</div><div class="v">${escapeHtml(profile.defaultSolanaWalletAddress || '-')}</div>
             </div>
             ${chips ? `<div class="chips">${chips}</div>` : ''}
           </div>
@@ -317,16 +371,10 @@
           connectedAddress = accounts?.[0] || wallet.selectedAddress || wallet.account?.address;
           if (!connectedAddress) throw new Error('Wallet returned no account address');
 
-          try {
-            const chainHex =
-              (typeof wallet.request === 'function' && (await wallet.request({ type: 'wallet_requestChainId' }))) ||
-              wallet.chainId || '';
-            if (String(chainHex).toUpperCase().includes('SEPOLIA') || String(chainHex) === '0x534e5f5345504f4c4941') {
-              $('chainId').value = 'SN_SEPOLIA';
-            } else if (String(chainHex).toUpperCase().includes('MAIN') || String(chainHex) === '0x534e5f4d41494e') {
-              $('chainId').value = 'SN_MAIN';
-            }
-          } catch {}
+          const detectedChain = await detectWalletChainId();
+          if (detectedChain) {
+            $('chainId').value = detectedChain;
+          }
 
           $('walletStatus').className = 'pill ok';
           $('walletStatus').textContent = `${wallet.name || wallet.id || 'Wallet'}: ${connectedAddress.slice(0, 10)}…${connectedAddress.slice(-6)}`;
@@ -357,7 +405,8 @@
           const challenge = await challengeRes.json();
           if (!challengeRes.ok) throw new Error(challenge.error || 'Challenge failed');
 
-          $('verifyBadge').innerHTML = `<span class="pill">${challenge.matchedLiveConnect ? 'Matched live Connect DID · ' : ''}Sign SNIP-12 in wallet…</span>`;
+          const challengeLabel = `${challenge.matchedLiveConnect ? 'Matched live Connect DID · ' : ''}Sign SNIP-12 in wallet…`;
+          $('verifyBadge').innerHTML = `<span class="pill">${escapeHtml(challengeLabel)}</span>`;
           $('verifyOut').textContent = JSON.stringify(challenge.typedData, null, 2);
 
           let sig;
@@ -382,8 +431,8 @@
           if (verifyRes.ok && verified.verified) {
             const label = verified.matchedLiveConnect
               ? 'Verified on-chain & bound to live Connect profile'
-              : 'Verified on-chain (local demo profile — handle not found/exposed on live Connect)';
-            $('verifyBadge').innerHTML = `<span class="pill ok">${label}</span>`;
+              : 'Verified on-chain (demo profile: handle not found or not exposed on live Connect)';
+            $('verifyBadge').innerHTML = `<span class="pill ok">${escapeHtml(label)}</span>`;
             renderProfileCard('verifyProfile', verified.mergedProfile);
             $('lookupPlatform').value = platform;
             $('lookupHandle').value = handle;
@@ -391,10 +440,10 @@
             $('payPlatform').value = platform;
             $('payHandle').value = handle;
           } else {
-            $('verifyBadge').innerHTML = `<span class="pill err">Verification failed: ${verified.error || 'invalid'}</span>`;
+            $('verifyBadge').innerHTML = `<span class="pill err">Verification failed: ${escapeHtml(verified.error || 'invalid')}</span>`;
           }
         } catch (err) {
-          $('verifyBadge').innerHTML = `<span class="pill err">${err.message || String(err)}</span>`;
+          $('verifyBadge').innerHTML = `<span class="pill err">${escapeHtml(err.message || String(err))}</span>`;
         }
       }
 
@@ -441,12 +490,23 @@
 
       async function payByHandle() {
         if (!wallet || !connectedAddress) return;
-        $('payBadge').innerHTML = '<span class="pill">Resolving handle via Connect…</span>';
+        $('payBadge').innerHTML = '<span class="pill">Checking wallet network…</span>';
         try {
+          const walletChain = await detectWalletChainId();
+          if (walletChain === 'SN_MAIN') {
+            $('chainId').value = 'SN_MAIN';
+            throw new Error('Wallet is connected to Starknet Mainnet (SN_MAIN). Switch your wallet to Sepolia (SN_SEPOLIA) before sending a demo payment.');
+          }
+          if (walletChain !== 'SN_SEPOLIA') {
+            throw new Error('This demo only sends Sepolia STRK. Switch your wallet to Starknet Sepolia (SN_SEPOLIA) first.');
+          }
+          $('chainId').value = 'SN_SEPOLIA';
+
           const platform = $('payPlatform').value;
           const handle = $('payHandle').value.trim();
           if (!handle) throw new Error('Enter a recipient handle');
 
+          $('payBadge').innerHTML = '<span class="pill">Resolving handle via Connect…</span>';
           const res = await fetch('/lookup/handle', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -458,8 +518,10 @@
             throw new Error(`No Starknet address linked for ${platform}:${handle}`);
           }
 
-          const { low, high, wei } = parseUnits18($('payAmount').value);
-          $('payBadge').innerHTML = `<span class="pill">Resolved → ${recipientAddr.slice(0, 10)}…${recipientAddr.slice(-6)} · Confirm in Bramble…</span>`;
+          const amountInput = $('payAmount').value;
+          const { low, high, wei } = parseUnits18(amountInput);
+          const shortAddr = `${recipientAddr.slice(0, 10)}…${recipientAddr.slice(-6)}`;
+          $('payBadge').innerHTML = `<span class="pill">Resolved → ${escapeHtml(shortAddr)} · Confirm in wallet…</span>`;
 
           const call = {
             contract_address: STRK_CONTRACT,
@@ -483,22 +545,20 @@
             throw new Error('Wallet does not support wallet_addInvokeTransaction');
           }
 
-          const txHash = txResult?.transaction_hash || txResult;
-          const explorerBase = $('chainId').value === 'SN_SEPOLIA'
-            ? 'https://sepolia.voyager.online/tx/'
-            : 'https://voyager.online/tx/';
-          $('payBadge').innerHTML = `<span class="pill ok">Sent ${$('payAmount').value} STRK to ${handle} · <a href="${explorerBase}${txHash}" target="_blank" rel="noreferrer" style="color:inherit;text-decoration:underline;">View on Voyager</a></span>`;
+          const txHash = String(txResult?.transaction_hash || txResult || '');
+          const explorerUrl = `https://sepolia.voyager.online/tx/${encodeURIComponent(txHash)}`;
+          $('payBadge').innerHTML = `<span class="pill ok">Sent ${escapeHtml(amountInput)} STRK to ${escapeHtml(handle)} · <a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noreferrer" style="color:inherit;text-decoration:underline;">View on Voyager</a></span>`;
           $('payOut').textContent = JSON.stringify({
             handle: `${platform}:${handle}`,
             resolvedStarknetAddress: recipientAddr,
             token: 'STRK',
-            amount: $('payAmount').value,
+            amount: amountInput,
             amountWei: wei,
             transactionHash: txHash,
-            explorerUrl: `${explorerBase}${txHash}`,
+            explorerUrl,
           }, null, 2);
         } catch (err) {
-          $('payBadge').innerHTML = `<span class="pill err">${err.message || String(err)}</span>`;
+          $('payBadge').innerHTML = `<span class="pill err">${escapeHtml(err.message || String(err))}</span>`;
         }
       }
 
