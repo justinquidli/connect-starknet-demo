@@ -4,17 +4,36 @@ import seedLinks from './seed-links.json';
 
 const STARKNET_UPPER_BOUND = 1n << 251n;
 const DEFAULT_CONNECT_API = 'https://api.connect.quid.li';
-const DEFAULT_RPCS = {
+const RPC_URLS = Object.freeze({
   SN_MAIN: 'https://starknet-rpc.publicnode.com',
   SN_SEPOLIA: 'https://starknet-sepolia-rpc.publicnode.com',
-};
+});
+const MAX_BODY_BYTES = 16 * 1024;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX = 20;
 
 // In-isolate fallback when KV is not bound
 const memChallenges = new Map();
 const memLinksByDid = new Map();
 const memDidByAlias = new Map();
 const memDidByAddr = new Map();
+const rateLimits = new Map();
+
+// Immutable pre-seeded demo records (read-only)
+const seededLinksByDid = new Map();
+const seededDidByAlias = new Map();
+const seededDidByAddr = new Map();
+const seededDids = new Set();
+const seededAliases = new Set();
+const seededAddresses = new Set();
 let seeded = false;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function normalizeStarknetAddress(addr) {
   if (typeof addr !== 'string') return null;
@@ -39,16 +58,120 @@ function ensureSeeded() {
       did: item.did,
       platform: item.platform || 'twitter',
       handle: item.handle || '',
-      aliases: Array.isArray(item.aliases) ? item.aliases : [],
+      aliases: Array.isArray(item.aliases) ? item.aliases.map((a) => String(a).toLowerCase()) : [],
       starknetWalletAddress: normalized,
       chainId: item.chainId || 'SN_SEPOLIA',
       linkedAt: item.linkedAt || new Date().toISOString(),
     };
+    seededLinksByDid.set(record.did, record);
+    seededDidByAddr.set(normalized, record.did);
+    seededDids.add(record.did);
+    seededAddresses.add(normalized);
+
     memLinksByDid.set(record.did, record);
     memDidByAddr.set(normalized, record.did);
-    if (record.handle) memDidByAlias.set(aliasKey(record.platform, record.handle), record.did);
-    for (const a of record.aliases) memDidByAlias.set(String(a).toLowerCase(), record.did);
+
+    if (record.handle) {
+      const primary = aliasKey(record.platform, record.handle);
+      seededDidByAlias.set(primary, record.did);
+      seededAliases.add(primary);
+      memDidByAlias.set(primary, record.did);
+    }
+    for (const a of record.aliases) {
+      seededDidByAlias.set(a, record.did);
+      seededAliases.add(a);
+      memDidByAlias.set(a, record.did);
+    }
   }
+}
+
+function isSeededProtected({ did = null, aliases = [], address = null }) {
+  ensureSeeded();
+  if (did && seededDids.has(did)) return true;
+  if (address && seededAddresses.has(address)) return true;
+  for (const a of aliases) {
+    if (seededAliases.has(String(a).toLowerCase())) return true;
+  }
+  return false;
+}
+
+function pruneExpiredChallenges() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [nonce, rec] of memChallenges) {
+    if (!rec || typeof rec.expiresAt !== 'number' || nowSec > rec.expiresAt) {
+      memChallenges.delete(nonce);
+    }
+  }
+}
+
+function checkRateLimit(key) {
+  const now = Date.now();
+  if (rateLimits.size > 1000) {
+    for (const [k, entry] of rateLimits) {
+      if (entry.resetAt <= now) rateLimits.delete(k);
+    }
+  }
+  let entry = rateLimits.get(key);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateLimits.set(key, entry);
+  }
+  entry.count += 1;
+  if (entry.count > RATE_LIMIT_MAX) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function getClientIp(request) {
+  return (
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+async function readJsonBody(request) {
+  const contentType = request.headers.get('content-type') || '';
+  const mediaType = contentType.split(';')[0].trim().toLowerCase();
+  if (mediaType !== 'application/json') {
+    throw new HttpError(415, 'Content-Type must be application/json');
+  }
+
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null && Number(contentLength) > MAX_BODY_BYTES) {
+    throw new HttpError(413, 'Request body too large');
+  }
+
+  let raw = '';
+  const reader = request.body?.getReader();
+  if (reader) {
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BODY_BYTES) {
+        try { await reader.cancel(); } catch {}
+        throw new HttpError(413, 'Request body too large');
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    raw += decoder.decode();
+  }
+
+  if (!raw.trim()) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(400, 'Request body must be a JSON object');
+  }
+  return parsed;
 }
 
 async function kvGetJson(env, key) {
@@ -64,6 +187,7 @@ async function kvPutJson(env, key, value, ttlSeconds) {
 
 async function getLinkByDid(env, did) {
   ensureSeeded();
+  if (seededLinksByDid.has(did)) return seededLinksByDid.get(did);
   const fromKv = await kvGetJson(env, `did:${did}`);
   if (fromKv) return fromKv;
   return memLinksByDid.get(did) || null;
@@ -71,6 +195,7 @@ async function getLinkByDid(env, did) {
 
 async function getDidByAlias(env, key) {
   ensureSeeded();
+  if (seededDidByAlias.has(key)) return seededDidByAlias.get(key);
   if (env.LINKS_KV) {
     const fromKv = await env.LINKS_KV.get(`alias:${key}`);
     if (fromKv) return fromKv;
@@ -80,6 +205,7 @@ async function getDidByAlias(env, key) {
 
 async function getDidByAddress(env, normalizedAddr) {
   ensureSeeded();
+  if (seededDidByAddr.has(normalizedAddr)) return seededDidByAddr.get(normalizedAddr);
   if (env.LINKS_KV) {
     const fromKv = await env.LINKS_KV.get(`addr:${normalizedAddr}`);
     if (fromKv) return fromKv;
@@ -89,6 +215,16 @@ async function getDidByAddress(env, normalizedAddr) {
 
 async function saveLink(env, record) {
   ensureSeeded();
+  if (
+    isSeededProtected({
+      did: record.did,
+      aliases: record.aliases || [],
+      address: record.starknetWalletAddress,
+    })
+  ) {
+    throw new HttpError(403, 'Pre-seeded demo links are read-only and cannot be overwritten.');
+  }
+
   memLinksByDid.set(record.did, record);
   memDidByAddr.set(record.starknetWalletAddress, record.did);
   for (const a of record.aliases || []) memDidByAlias.set(a, record.did);
@@ -130,6 +266,7 @@ async function fetchLiveConnectExposed(env, recipient, apiKey) {
     method: 'POST',
     headers,
     body: JSON.stringify({ recipient }),
+    signal: AbortSignal.timeout(10_000),
   });
   const text = await res.text();
   let json;
@@ -198,10 +335,10 @@ function buildLinkTypedData({ did, normalizedAddress, nonce, expiresAt, chainId 
   };
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders },
   });
 }
 
@@ -218,7 +355,17 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/challenge') {
-        const body = await request.json().catch(() => ({}));
+        const limit = checkRateLimit(`/challenge:${getClientIp(request)}`);
+        if (!limit.allowed) {
+          return jsonResponse(
+            { error: 'Too many requests. Please wait and try again.' },
+            429,
+            { 'Retry-After': String(limit.retryAfterSec) },
+          );
+        }
+
+        pruneExpiredChallenges();
+        const body = await readJsonBody(request);
         const normalizedAddress = normalizeStarknetAddress(body.address);
         if (!normalizedAddress) return jsonResponse({ error: 'Invalid Starknet address' }, 400);
 
@@ -226,17 +373,32 @@ export default {
         const handle = String(body.handle || '').trim().replace(/^@/, '');
         if (!handle) return jsonResponse({ error: 'Enter your Connect handle/username first' }, 400);
 
+        const chainId = body.chainId === undefined || body.chainId === '' ? 'SN_SEPOLIA' : String(body.chainId);
+        if (!Object.prototype.hasOwnProperty.call(RPC_URLS, chainId)) {
+          return jsonResponse({ error: 'Unsupported chainId. Use SN_SEPOLIA or SN_MAIN.' }, 400);
+        }
+
+        if (isSeededProtected({ aliases: [aliasKey(platform, handle)], address: normalizedAddress })) {
+          return jsonResponse({ error: 'Pre-seeded demo links are read-only and cannot be overwritten.' }, 403);
+        }
+
         const apiKey = typeof body.apiKey === 'string' ? body.apiKey : '';
         let connectRes = null;
         try {
           connectRes = await fetchLiveConnectExposed(env, buildRecipientPayload(platform, handle), apiKey);
         } catch (err) {
-          connectRes = { ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } };
+          console.error('Connect lookup error during /challenge:', err instanceof Error ? err.message : String(err));
+          connectRes = { ok: false, status: 0, data: null };
         }
 
         const realDidSlug = connectRes?.ok ? connectRes.data?.profile?.did : null;
         const did = realDidSlug ? `did:privy:${realDidSlug}` : `did:privy:local-demo-${handle.toLowerCase()}`;
-        const chainId = body.chainId === 'SN_SEPOLIA' ? 'SN_SEPOLIA' : 'SN_MAIN';
+        const aliases = collectAliases(platform, handle, connectRes?.ok ? connectRes.data : null);
+
+        if (isSeededProtected({ did, aliases, address: normalizedAddress })) {
+          return jsonResponse({ error: 'Pre-seeded demo links are read-only and cannot be overwritten.' }, 403);
+        }
+
         const nonce = randomHex(12);
         const expiresAt = Math.floor(Date.now() / 1000) + 300;
         const typedData = buildLinkTypedData({ did, normalizedAddress, nonce, expiresAt, chainId });
@@ -267,15 +429,34 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/verify') {
-        const body = await request.json().catch(() => ({}));
+        const limit = checkRateLimit(`/verify:${getClientIp(request)}`);
+        if (!limit.allowed) {
+          return jsonResponse(
+            { error: 'Too many requests. Please wait and try again.' },
+            429,
+            { 'Retry-After': String(limit.retryAfterSec) },
+          );
+        }
+
+        pruneExpiredChallenges();
+        const body = await readJsonBody(request);
         const normalizedAddress = normalizeStarknetAddress(body.address);
         if (!normalizedAddress) return jsonResponse({ error: 'Invalid Starknet address' }, 400);
 
-        let challenge = (await kvGetJson(env, `challenge:${body.nonce}`)) || memChallenges.get(body.nonce);
+        if (typeof body.nonce !== 'string' || !body.nonce.trim()) {
+          return jsonResponse({ error: 'Missing challenge nonce' }, 400);
+        }
+
+        const challenge = (await kvGetJson(env, `challenge:${body.nonce}`)) || memChallenges.get(body.nonce);
         if (!challenge) return jsonResponse({ error: 'Challenge not found or already used' }, 400);
 
         memChallenges.delete(body.nonce);
         if (env.LINKS_KV) await env.LINKS_KV.delete(`challenge:${body.nonce}`);
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (typeof challenge.expiresAt !== 'number' || nowSec > challenge.expiresAt) {
+          return jsonResponse({ error: 'Challenge expired' }, 400);
+        }
 
         if (challenge.address !== normalizedAddress) {
           return jsonResponse({ error: 'Address mismatch with challenge' }, 400);
@@ -284,30 +465,34 @@ export default {
           return jsonResponse({ error: 'Signature must be a non-empty felt array' }, 400);
         }
 
-        const rpcUrl =
-          (typeof body.rpcUrl === 'string' && body.rpcUrl.trim()) ||
-          (challenge.chainId === 'SN_SEPOLIA'
-            ? env.STARKNET_SEPOLIA_RPC_URL || DEFAULT_RPCS.SN_SEPOLIA
-            : env.STARKNET_MAINNET_RPC_URL || DEFAULT_RPCS.SN_MAIN);
+        const aliases = collectAliases(challenge.platform, challenge.handle, challenge.connectData);
+        if (isSeededProtected({ did: challenge.did, aliases, address: normalizedAddress })) {
+          return jsonResponse({ error: 'Pre-seeded demo links are read-only and cannot be overwritten.' }, 403);
+        }
+
+        if (!Object.prototype.hasOwnProperty.call(RPC_URLS, challenge.chainId)) {
+          return jsonResponse({ error: 'Unsupported chainId' }, 400);
+        }
+        const rpcUrl = RPC_URLS[challenge.chainId];
         const provider = new RpcProvider({ nodeUrl: rpcUrl });
 
         let verified = false;
-        let rpcError = null;
+        let notDeployed = false;
         try {
           verified = await provider.verifyMessageInStarknet(challenge.typedData, body.signature, normalizedAddress);
         } catch (err) {
-          rpcError = err instanceof Error ? err.message : String(err);
+          const msg = err instanceof Error ? err.message : String(err);
+          notDeployed = /Contract not found|CONTRACT_NOT_FOUND/i.test(msg);
+          console.error('Starknet verification error:', msg);
         }
 
         if (!verified) {
-          const notDeployed = rpcError && /Contract not found|CONTRACT_NOT_FOUND/i.test(rpcError);
           return jsonResponse(
             {
               verified: false,
               error: notDeployed
                 ? 'Starknet account is not deployed on-chain yet. Deploy your account before linking.'
-                : rpcError || 'Account contract returned invalid signature',
-              rpcUrl,
+                : 'Signature verification failed',
               chainId: challenge.chainId,
               normalizedAddress,
             },
@@ -315,7 +500,6 @@ export default {
           );
         }
 
-        const aliases = collectAliases(challenge.platform, challenge.handle, challenge.connectData);
         const linkRecord = {
           did: challenge.did,
           platform: challenge.platform,
@@ -333,19 +517,24 @@ export default {
           matchedLiveConnect: Boolean(challenge.connectData?.profile),
           starknetWalletAddress: normalizedAddress,
           chainId: challenge.chainId,
-          rpcUrl,
           mergedProfile: overlayStarknet(challenge.connectData || { accounts: [] }, linkRecord),
         });
       }
 
       if (request.method === 'POST' && url.pathname === '/lookup/handle') {
-        const body = await request.json().catch(() => ({}));
+        const body = await readJsonBody(request);
         const platform = String(body.platform || 'twitter').trim().toLowerCase();
         const value = String(body.value || '').trim();
         const apiKey = typeof body.apiKey === 'string' ? body.apiKey : '';
         if (!value) return jsonResponse({ error: 'Missing handle/value' }, 400);
 
-        const live = await fetchLiveConnectExposed(env, buildRecipientPayload(platform, value), apiKey);
+        let live = { ok: false, status: 502, data: null };
+        try {
+          live = await fetchLiveConnectExposed(env, buildRecipientPayload(platform, value), apiKey);
+        } catch (err) {
+          console.error('Connect lookup error during /lookup/handle:', err instanceof Error ? err.message : String(err));
+        }
+
         const liveDidSlug = live.ok ? live.data?.profile?.did : null;
         const did =
           (liveDidSlug ? `did:privy:${liveDidSlug}` : null) ||
@@ -354,9 +543,15 @@ export default {
         const linkRecord = did ? await getLinkByDid(env, did) : null;
 
         if (!live.ok && !linkRecord) {
+          const safeStatus = live.status === 404 ? 404 : 502;
           return jsonResponse(
-            { direction: 'handle -> connect + starknet', source: 'live-connect-api', status: live.status, error: live.data },
-            live.status || 502,
+            {
+              direction: 'handle -> connect + starknet',
+              source: 'live-connect-api',
+              status: live.status,
+              error: live.status === 404 ? 'Profile not found' : 'Upstream Connect lookup failed',
+            },
+            safeStatus,
           );
         }
 
@@ -368,7 +563,7 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/lookup/starknet') {
-        const body = await request.json().catch(() => ({}));
+        const body = await readJsonBody(request);
         const normalized = normalizeStarknetAddress(body.address);
         if (!normalized) return jsonResponse({ error: 'Invalid Starknet address' }, 400);
 
@@ -388,7 +583,9 @@ export default {
         try {
           const live = await fetchLiveConnectExposed(env, buildRecipientPayload(linkRecord.platform, linkRecord.handle), apiKey);
           if (live.ok && live.data?.profile) connectData = live.data;
-        } catch {}
+        } catch (err) {
+          console.error('Connect lookup error during /lookup/starknet:', err instanceof Error ? err.message : String(err));
+        }
 
         return jsonResponse({
           direction: 'starknet -> connect profile',
@@ -401,7 +598,11 @@ export default {
 
       return jsonResponse({ error: 'Not found' }, 404);
     } catch (err) {
-      return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 500);
+      if (err instanceof HttpError) {
+        return jsonResponse({ error: err.message }, err.status);
+      }
+      console.error('Unhandled worker error:', err);
+      return jsonResponse({ error: 'Internal server error' }, 500);
     }
   },
 };
